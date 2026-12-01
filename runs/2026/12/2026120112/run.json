@@ -1,0 +1,100 @@
+{
+ "days": [
+  {
+   "date": "20261202",
+   "run": "2026-12-01T12:00:00.000Z",
+   "file": "20261202-2026120112.bin.gz",
+   "hazards": [
+    "tor",
+    "sigtor",
+    "hail",
+    "sighail",
+    "wind",
+    "sigwind",
+    "thunder"
+   ],
+   "hrrr": "2026-12-01T18:00:00.000Z",
+   "gefs": 5
+  },
+  {
+   "date": "20261203",
+   "run": "2026-12-01T12:00:00.000Z",
+   "file": "20261203-2026120112.bin.gz",
+   "hazards": [
+    "tor",
+    "sigtor",
+    "hail",
+    "sighail",
+    "wind",
+    "sigwind",
+    "thunder"
+   ],
+   "gefs": 5
+  },
+  {
+   "date": "20261204",
+   "run": "2026-12-01T12:00:00.000Z",
+   "file": "20261204-2026120112.bin.gz",
+   "hazards": [
+    "tor",
+    "sigtor",
+    "hail",
+    "sighail",
+    "wind",
+    "sigwind",
+    "thunder"
+   ],
+   "gefs": 5
+  },
+  {
+   "date": "20261205",
+   "run": "2026-12-01T12:00:00.000Z",
+   "file": "20261205-2026120112.bin.gz",
+   "hazards": [
+    "tor",
+    "sigtor",
+    "hail",
+    "sighail",
+    "wind",
+    "sigwind",
+    "thunder"
+   ],
+   "gefs": 5
+  },
+  {
+   "date": "20261206",
+   "run": "2026-12-01T12:00:00.000Z",
+   "file": "20261206-2026120112.bin.gz",
+   "hazards": [
+    "tor",
+    "sigtor",
+    "hail",
+    "sighail",
+    "wind",
+    "sigwind",
+    "thunder"
+   ],
+   "gefs": 5
+  }
+ ],
+ "model": "Stormycast",
+ "run": "2026-12-01T12:00:00.000Z",
+ "hazards": [
+  "tor",
+  "sigtor",
+  "hail",
+  "sighail",
+  "wind",
+  "sigwind",
+  "thunder"
+ ],
+ "grid": {
+  "nx": 720,
+  "ny": 361,
+  "west": -180,
+  "south": -90,
+  "north": 90,
+  "step": 0.5,
+  "rows": "north first"
+ }
+}
