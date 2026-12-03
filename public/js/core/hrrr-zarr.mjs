@@ -267,6 +267,39 @@ export function hrrrCell(lat, lon) {
 }
 
 /**
+ * A field round a place as a square picture: `n` × `n` points sampled across `km` each way
+ * (nearest grid point), rows from north to south; NaN off the grid or where a tile failed.
+ * For Fly-vorak's English lessons and the Fly-cast (ui/flycast.mjs), which show it to a fly.
+ */
+export async function hrrrPatch(hour, field, lat, lon, km = 150, n = 24, fetcher = fetch, run = null) {
+  const pts = [];
+  const cosl = Math.cos((lat * Math.PI) / 180);
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      const dy = km * (1 - (2 * (r + 0.5)) / n), dx = km * ((2 * (c + 0.5)) / n - 1);
+      pts.push(hrrrCell(lat + dy / 111.2, lon + dx / (111.2 * cosl)));
+    }
+  }
+  const need = new Map();
+  for (const p of pts) {
+    if (!p) continue;
+    const ty = Math.floor(Math.round(p.j) / TILE), tx = Math.floor(Math.round(p.i) / TILE);
+    const k = `${ty}.${tx}`;
+    if (!need.has(k)) need.set(k, (run != null ? forecastTile(run, hour, field, ty, tx, fetcher) : tile(hour, field, ty, tx, fetcher)).catch(() => null));
+  }
+  const got = new Map();
+  for (const [k, p] of need) got.set(k, await p);
+  const data = new Float32Array(n * n).fill(NaN);
+  pts.forEach((p, k) => {
+    if (!p) return;
+    const i = Math.round(p.i), j = Math.round(p.j);
+    const t = got.get(`${Math.floor(j / TILE)}.${Math.floor(i / TILE)}`);
+    if (t) data[k] = t[(j % TILE) * TILE + (i % TILE)];
+  });
+  return { w: n, h: n, data };
+}
+
+/**
  * A field's values round a place at an hour: every grid point within `km`, as a flat
  * list (for the neighbourhood's median, high end and so on). Reads the tiles it touches.
  *

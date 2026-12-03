@@ -426,6 +426,9 @@ const HRRR_SKIP = new Set(['sighail', 'sigtor']);
 const HRRR_SHARE = { tor: 0.6, hail: 0.6, wind: 0.6, sigwind: 0.6 };
 // A significant hazard is never let above its own kind (EF2+ above any tornado, and so on).
 const PARENT = { sigtor: 'tor', sighail: 'hail', sigwind: 'wind' };
+// Days 3–5: these hazards take LAG_SHARE from the run a day older (see where days are written).
+const LAG_HAZARDS = ['tor', 'sigtor', 'hail', 'sighail'];
+const LAG_SHARE = 0.3;
 const hrrrModels = HRRR_MODEL ? STORMYCAST_HAZARDS.map((h) => (HRRR_SKIP.has(h) ? null : HRRR_MODEL.models[h])) : [];
 // The consensus (scripts/stormycast-consensus.mjs), day 1 only: one small model per hazard
 // reads each source's smoothed chance at the point (ECMWF, the GEFS member mean and spread,
@@ -864,13 +867,37 @@ for (let d = 0; d < plan.length; d++) {
       console.log(`probe ${name} day ${d}: HRRR's own`, HAZARDS.slice(0, models.length).map((h, m) => `${h} ${hrrrModels[m] ? hr.out[m * us.length + p] : '-'}%`).join(' '), '· after the mix', HAZARDS.slice(0, models.length).map((h, m) => `${h} ${out[m * NP + k]}%`).join(' '));
     }
   }
+  const date = new Date(plan[d].D).toISOString().slice(0, 10).replace(/-/g, '');
+  // Days 3–5 of a full run: tornadoes and hail mixed with the run a day older for the same
+  // date (LAG_SHARE of it), so a high chance needs two runs agreeing. On held-out days
+  // (scripts/stormycast-calib-test.mjs, 2026-12-04) this helped tornado and hail at days
+  // 3–4 and did nothing for wind, which is left alone. No older file: this run alone.
+  if (!UPDATE && d >= 2 && !args.includes('--no-lag')) {
+    const want = RUN - 24 * H;
+    const older = [...(published.days || []), ...(published.history || []).flatMap((h) => h.days || [])]
+      .find((e) => e.date === date && Date.parse(e.run) === want && !e.update);
+    try {
+      if (older && existsSync(join(SITE, older.file))) {
+        const ob = gunzipSync(readFileSync(join(SITE, older.file)));
+        const oh = older.hazards || STORMYCAST_HAZARDS;
+        const mixed = [];
+        for (const hz of LAG_HAZARDS) {
+          const m = HAZARDS.indexOf(hz);
+          const om = oh.indexOf(hz);
+          if (m < 0 || om < 0) continue;
+          for (let k = 0; k < NP; k++) out[m * NP + k] = Math.round((1 - LAG_SHARE) * out[m * NP + k] + LAG_SHARE * ob[om * NP + k]);
+          mixed.push(hz);
+        }
+        console.log(`  ${mixed.join(', ')} mixed ${LAG_SHARE * 100}% with ${older.file}`);
+      } else console.log(`  no run a day older for ${date}: this run alone`);
+    } catch (err) { console.log(`  couldn't read the run a day older (${err.message}): this run alone`); }
+  }
   for (const [sig, parent] of Object.entries(PARENT)) {
     const a = STORMYCAST_HAZARDS.indexOf(sig);
     const b = STORMYCAST_HAZARDS.indexOf(parent);
     if (a < 0 || b < 0) continue;
     for (let k = 0; k < NP; k++) if (out[a * NP + k] > out[b * NP + k]) out[a * NP + k] = out[b * NP + k];
   }
-  const date = new Date(plan[d].D).toISOString().slice(0, 10).replace(/-/g, '');
   const file = `${date}-${runName}.bin.gz`;
   // An update keeps the published day outside its own columns (DAY1).
   let base = null;
@@ -908,7 +935,9 @@ const days = [...byDate.values()].filter((e) => e.date >= keepFrom).sort((a, b) 
 const runDay = (iso) => new Date(Date.parse(iso) - 864e5).toISOString().slice(0, 10).replace(/-/g, '');
 const shownBy = (doc) => ({
   run: doc.run, ...(doc.update ? { update: true } : {}),
-  days: doc.days.filter((e) => e.date >= runDay(doc.run)).slice(0, 6),
+  // (7: the day before, the run's date and its five; a 12Z run's last day is the next
+  // run's day 4, which the day-3–5 mix with the run a day older needs.)
+  days: doc.days.filter((e) => e.date >= runDay(doc.run)).slice(0, 7),
 });
 const thisRun = new Date(RUN).toISOString();
 const history = [...(published.run ? [shownBy(published)] : []), ...(published.history || [])]
