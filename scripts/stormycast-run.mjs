@@ -429,6 +429,19 @@ const PARENT = { sigtor: 'tor', sighail: 'hail', sigwind: 'wind' };
 // Days 3–5: these hazards take LAG_SHARE from the run a day older (see where days are written).
 const LAG_HAZARDS = ['tor', 'sigtor', 'hail', 'sighail'];
 const LAG_SHARE = 0.3;
+// Days 2–5: a soft cap that tightens with the day, for the forecast's growing uncertainty.
+// Below a hazard's knee K a chance is left as it is; above it, it eases towards C and never
+// reaches it (K + (C − K)·(1 − e^(−(v − K)/(C − K))): slope 1 at the knee, so nothing jumps).
+// [K, C] in % for days 2, 3, 4 and 5; day 1 and thunder are left alone (user's call, 2026-12-04).
+const SOFT_CAP = {
+  tor: [[20, 45], [15, 35], [10, 30], [10, 25]],
+  sigtor: [[10, 25], [8, 20], [5, 15], [5, 12]],
+  hail: [[30, 60], [25, 50], [20, 45], [20, 40]],
+  sighail: [[10, 25], [8, 20], [6, 15], [5, 12]],
+  wind: [[35, 65], [30, 55], [25, 50], [25, 45]],
+  sigwind: [[10, 25], [8, 20], [6, 15], [5, 12]],
+};
+const softCap = (v, [K, C]) => (v <= K ? v : Math.round(K + (C - K) * (1 - Math.exp(-(v - K) / (C - K)))));
 const hrrrModels = HRRR_MODEL ? STORMYCAST_HAZARDS.map((h) => (HRRR_SKIP.has(h) ? null : HRRR_MODEL.models[h])) : [];
 // The consensus (scripts/stormycast-consensus.mjs), day 1 only: one small model per hazard
 // reads each source's smoothed chance at the point (ECMWF, the GEFS member mean and spread,
@@ -891,6 +904,14 @@ for (let d = 0; d < plan.length; d++) {
         console.log(`  ${mixed.join(', ')} mixed ${LAG_SHARE * 100}% with ${older.file}`);
       } else console.log(`  no run a day older for ${date}: this run alone`);
     } catch (err) { console.log(`  couldn't read the run a day older (${err.message}): this run alone`); }
+  }
+  if (d >= 1) {
+    for (const [hz, caps] of Object.entries(SOFT_CAP)) {
+      const m = HAZARDS.indexOf(hz);
+      const kc = caps[Math.min(d, 4) - 1];
+      if (m < 0 || !kc) continue;
+      for (let k = 0; k < NP; k++) out[m * NP + k] = softCap(out[m * NP + k], kc);
+    }
   }
   for (const [sig, parent] of Object.entries(PARENT)) {
     const a = STORMYCAST_HAZARDS.indexOf(sig);
