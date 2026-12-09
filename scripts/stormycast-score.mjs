@@ -11,15 +11,16 @@
 //   node scripts/stormycast-score.mjs
 //
 // scores.json: { updated, points, hazards, days: { YYYYMMDD: { reports, final, forecasts:
-// [{ src: 'stormycast' | 'spc13z', run, lead, hz: { <hazard>: [n, events, sse, sumP, rel] } }] } } },
+// [{ src: 'stormycast' | 'spc13z' | 'pp' (practically perfect), run, lead, hz: { <hazard>: [n, events, sse, sumP, rel] } }] } } },
 // rel = [count, events, sum of chances] in the bins of REL_EDGES (percent). Preliminary reports seldom carry a
 // tornado's rating, so EF2+ is not scored; thunder is not (no lightning truth here yet).
 
-import { readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { SCORE_POINTS } from './stormycast/score-points.mjs';
+import { ppAt } from '../public/js/core/pperfect.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const NX = 720;
@@ -49,16 +50,18 @@ async function text(url) {
 async function reportsOf(date) {
   const yymmdd = date.slice(2);
   const out = { tor: [], hail: [], sighail: [], wind: [], sigwind: [] };
+  const r2 = (v) => Math.round(v * 100) / 100;
   for (const kind of ['torn', 'hail', 'wind']) {
     const t = await text(`https://www.spc.noaa.gov/climo/reports/${yymmdd}_rpts_filtered_${kind}.csv`);
     if (t == null) return null;
     for (const line of t.split('\n').slice(1)) {
       // Comments may hold commas; the first seven columns don't.
       const f = line.split(',');
-      const lat = +f[5];
-      const lon = +f[6];
+      let lat = +f[5];
+      let lon = +f[6];
       if (!(lat > 20 && lat < 55) || !(lon < -60 && lon > -130)) continue;
       const mag = +f[1];
+      lat = r2(lat); lon = r2(lon);
       if (kind === 'torn') out.tor.push([lat, lon]);
       else if (kind === 'hail') {
         if (!(mag >= 100)) continue; // hundredths of an inch
@@ -96,11 +99,13 @@ const inRing = (ring, x, y) => {
   }
   return inside;
 };
+const spcDocs = {};
 const inPolys = (polys, x, y) => polys.some((poly) => inRing(poly[0], x, y) && !poly.slice(1).some((hole) => inRing(hole, x, y)));
 async function spcAt(date, h) {
   const t = await text(`https://www.spc.noaa.gov/products/outlook/archive/${date.slice(0, 4)}/day1otlk_${date}_1300_${SPC_KIND[h]}.lyr.geojson`);
   if (t == null) return null;
   const doc = JSON.parse(t);
+  spcDocs[h] = doc;
   const v = new Uint8Array(NP);
   for (const f of doc.features || []) {
     const pct = +f.properties?.DN;
@@ -123,6 +128,86 @@ function scoreOf(v, y) {
     rel[b][0]++; rel[b][1] += y[p]; rel[b][2] += pr;
   }
   return [n, ev, +sse.toFixed(4), +sumP.toFixed(3), rel.map(([c, e, p]) => [c, e, +p.toFixed(3)])];
+}
+
+// --- the verification page's day maps ---------------------------------------------------------
+// site/verify/<date>.json: the day's reports, Stormycast's day 1 (00Z run) over the US and SPC's
+// 13Z outlook areas; the page draws practically perfect from the reports itself. The newest
+// VERIFY_DAYS are listed in verify/index.json (stormycast-pull.mjs brings them down again
+// before each deploy, which replaces everything).
+const CROP = { west: -130, north: 55, step: 0.5, nx: 141, ny: 71, row0: (90 - 55) / 0.5, col0: (180 - 130) / 0.5 };
+const VERIFY_DAYS = 90;
+const round2 = (c) => (typeof c[0] === 'number' ? c.map((v) => Math.round(v * 100) / 100) : c.map(round2));
+/** A day file's scored hazards over the US (CROP), base64 rows from the north. */
+function cropOf(bytes, hz) {
+  const NPG = bytes.length / hz.length;
+  const crop = { ...CROP, hz: {} };
+  for (const h of SCORED) {
+    const at = hz.indexOf(h);
+    if (at < 0) continue;
+    const c = new Uint8Array(CROP.nx * CROP.ny);
+    for (let r = 0; r < CROP.ny; r++) for (let q = 0; q < CROP.nx; q++) c[r * CROP.nx + q] = bytes[at * NPG + (CROP.row0 + r) * NX + CROP.col0 + q];
+    crop.hz[h] = Buffer.from(c).toString('base64');
+  }
+  return crop;
+}
+const ppScores = (reps, lab) => Object.fromEntries(SCORED.map((h) => {
+  const at = ppAt(reps[h]);
+  return [h, scoreOf(Uint8Array.from(SCORE_POINTS, ([lat, lon]) => Math.round(100 * at(lat, lon))), lab[h])];
+}));
+
+/** Stormycast's day 1 (00Z run) over the US for a date: noted in pending, or from the day file. */
+function cropFor(site, date, pending, hazards) {
+  const noted = pending && Object.values(pending).find((x) => x.date === date && x.crop);
+  if (noted) return noted;
+  const file = join(site, `${date}-${date}00.bin.gz`);
+  if (!existsSync(file)) return null;
+  let bytes = readFileSync(file);
+  if (bytes[0] === 0x1f && bytes[1] === 0x8b) bytes = gunzipSync(bytes);
+  return { run: `${date}00`, crop: cropOf(bytes, hazards || ['tor', 'sigtor', 'hail', 'sighail', 'wind', 'sigwind', 'thunder']) };
+}
+
+/**
+ * Days scored before practically perfect and the day maps came in (or whose map went
+ * missing): both made again from SPC's files, a few days a run. Stormycast's own lines come
+ * from the 00Z day file when the site still has it.
+ */
+async function backfill(site, scores, hazards, limit = 12) {
+  const dir = join(site, 'verify');
+  const want = Object.keys(scores.days).sort().slice(-VERIFY_DAYS).reverse()
+    .filter((d) => !scores.days[d].forecasts.some((f) => f.src === 'pp') || !existsSync(join(dir, `${d}.json`)));
+  for (const date of want.slice(0, limit)) {
+    const reps = await reportsOf(date);
+    if (!reps) continue;
+    const day = scores.days[date];
+    if (!day.forecasts.some((f) => f.src === 'pp')) day.forecasts.push({ src: 'pp', run: `${date}12`, lead: -2, hz: ppScores(reps, labelsOf(reps)) });
+    for (const k of Object.keys(spcDocs)) delete spcDocs[k];
+    const spc = {};
+    for (const h of Object.keys(SPC_KIND)) if (await spcAt(date, h).catch(() => null)) spc[h] = true;
+    const cropEntry = cropFor(site, date, null, hazards);
+    writeVerifyDay(site, date, reps, cropEntry, spc);
+    console.log(`backfill ${date}: practically perfect${cropEntry ? ', Stormycast map' : ''}, ${Object.keys(spc).length} SPC outlooks`);
+  }
+}
+
+function writeVerifyDay(site, date, reps, cropEntry, spc) {
+  const dir = join(site, 'verify');
+  mkdirSync(dir, { recursive: true });
+  const outlooks = {};
+  for (const h of Object.keys(spc)) {
+    const doc = spcDocs[h];
+    if (!doc) continue;
+    outlooks[h] = (doc.features || []).filter((f) => f.geometry && /^0\.\d+$|^SIGN$/.test(f.properties?.LABEL || ''))
+      .map((f) => ({ label: f.properties.LABEL, geometry: { type: f.geometry.type, coordinates: round2(f.geometry.coordinates) } }));
+  }
+  const crop = cropEntry?.crop;
+  writeFileSync(join(dir, `${date}.json`), JSON.stringify({
+    date, reports: reps,
+    stormycast: crop ? { run: cropEntry.run, west: crop.west, north: crop.north, step: crop.step, nx: crop.nx, ny: crop.ny, hz: crop.hz } : null,
+    spc: outlooks,
+  }));
+  const have = readdirSync(dir).filter((f) => /^\d{8}\.json$/.test(f)).map((f) => f.slice(0, 8)).sort().slice(-VERIFY_DAYS);
+  writeFileSync(join(dir, 'index.json'), JSON.stringify({ days: have }));
 }
 
 /**
@@ -154,7 +239,10 @@ export async function scoreStormycast(site, now = Date.now()) {
       vals[h] = Buffer.from(v).toString('base64');
     }
     const run = Date.UTC(+m[2].slice(0, 4), +m[2].slice(4, 6) - 1, +m[2].slice(6, 8), +m[2].slice(8, 10));
-    pending[`${m[1]}|${m[2]}`] = { date: m[1], run: m[2], lead: Math.round((timeOf(m[1]) + 12 * H - run) / H), vals };
+    const lead = Math.round((timeOf(m[1]) + 12 * H - run) / H);
+    // Day 1 of the 00Z run also as a map of the US, for the verification page's day maps.
+    const crop = lead === 12 ? cropOf(bytes, hz) : null;
+    pending[`${m[1]}|${m[2]}`] = { date: m[1], run: m[2], lead, vals, ...(crop ? { crop } : {}) };
   }
 
   // Days over (their 12Z–12Z window and half a day more for the reports), newest week again.
@@ -173,16 +261,22 @@ export async function scoreStormycast(site, now = Date.now()) {
       forecasts.push({ src: 'stormycast', run: e.run, lead: e.lead, hz });
     }
     const spc = {};
+    for (const k of Object.keys(spcDocs)) delete spcDocs[k];
     for (const h of Object.keys(SPC_KIND)) {
       const v = await spcAt(date, h).catch(() => null);
       if (v) spc[h] = scoreOf(v, lab[h]);
     }
     if (Object.keys(spc).length) forecasts.push({ src: 'spc13z', run: `${date}13`, lead: -1, hz: spc });
+    // Practically perfect (public/js/core/pperfect.mjs): the day's reports smoothed into the
+    // outlook they would have made, scored like a forecast — about the best any could score.
+    forecasts.push({ src: 'pp', run: `${date}12`, lead: -2, hz: ppScores(reps, lab) });
+    writeVerifyDay(site, date, reps, cropFor(site, date, pending, hazards), spc);
     scores.days[date] = { reports: Object.fromEntries(SCORED.map((h) => [h, reps[h].length])), final, forecasts };
     const d1 = forecasts.find((f) => f.src === 'stormycast' && f.lead === 12);
     console.log(`score ${date}${final ? ' (final)' : ''}: ${SCORED.map((h) => `${h} ${reps[h].length}`).join(', ')} reports; ${forecasts.length} forecasts${d1 ? `; day 1 tor events ${d1.hz.tor?.[1]}` : ''}`);
     if (final) for (const k of Object.keys(pending)) if (pending[k].date === date) delete pending[k];
   }
+  await backfill(site, scores, hazards);
   // Pending notes of days long gone (no reports ever came) are dropped; scores kept two years.
   for (const k of Object.keys(pending)) if (now > timeOf(pending[k].date) + 15 * D) delete pending[k];
   for (const d of Object.keys(scores.days)) if (now > timeOf(d) + 730 * D) delete scores.days[d];

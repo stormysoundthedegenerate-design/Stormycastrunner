@@ -6,6 +6,7 @@ public/js/core/grib2.mjs
 public/js/core/hrrr-zarr.mjs
 public/js/core/j2k.mjs
 public/js/core/ml-outlooks.mjs
+public/js/core/pperfect.mjs
 public/js/core/severe-env.mjs
 public/js/core/stormycast-consensus.mjs
 public/js/core/stormycast-gefs-model.mjs

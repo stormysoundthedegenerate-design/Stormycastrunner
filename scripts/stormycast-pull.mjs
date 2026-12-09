@@ -34,6 +34,22 @@ for (const name of ['scores.json', 'score-pending.json']) {
   const f = await fetch(`${BASE}/${name}`, { cache: 'no-store', signal: AbortSignal.timeout(60000) }).catch(() => null);
   if (f?.ok) { writeFileSync(join(SITE, name), Buffer.from(await f.arrayBuffer())); console.log('pulled', name); }
 }
+// The verification page's day maps (verify/<date>.json, listed in verify/index.json).
+const vi = await fetch(`${BASE}/verify/index.json`, { cache: 'no-store', signal: AbortSignal.timeout(30000) }).catch(() => null);
+if (vi?.ok) {
+  const { days = [] } = await vi.json();
+  mkdirSync(join(SITE, 'verify'), { recursive: true });
+  let got = 0;
+  for (let k = 0; k < days.length; k += 6) {
+    await Promise.all(days.slice(k, k + 6).map(async (d) => {
+      if (!/^\d{8}$/.test(d)) return;
+      const f = await fetch(`${BASE}/verify/${d}.json`, { signal: AbortSignal.timeout(60000) }).catch(() => null);
+      if (f?.ok) { writeFileSync(join(SITE, 'verify', `${d}.json`), Buffer.from(await f.arrayBuffer())); got++; }
+    }));
+  }
+  writeFileSync(join(SITE, 'verify', 'index.json'), JSON.stringify({ days: days.filter((d) => /^\d{8}$/.test(d)) }));
+  console.log(`pulled ${got} of ${days.length} verification days`);
+}
 // Only days whose file came down are kept.
 writeFileSync(join(SITE, 'latest.json'), JSON.stringify(doc));
 console.log(`pulled ${n} of ${files.size} day files (run ${doc.run}, ${(doc.history || []).length} earlier runs)`);
