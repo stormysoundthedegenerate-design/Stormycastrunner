@@ -17,9 +17,39 @@
    "gefs": 5
   },
   {
+   "date": "20261216",
+   "run": "2026-12-15T00:00:00.000Z",
+   "file": "20261216-2026121500.bin.gz",
+   "hazards": [
+    "tor",
+    "sigtor",
+    "hail",
+    "sighail",
+    "wind",
+    "sigwind",
+    "thunder"
+   ],
+   "gefs": 5
+  },
+  {
    "date": "20261217",
    "run": "2026-12-15T00:00:00.000Z",
    "file": "20261217-2026121500.bin.gz",
+   "hazards": [
+    "tor",
+    "sigtor",
+    "hail",
+    "sighail",
+    "wind",
+    "sigwind",
+    "thunder"
+   ],
+   "gefs": 5
+  },
+  {
+   "date": "20261218",
+   "run": "2026-12-15T00:00:00.000Z",
+   "file": "20261218-2026121500.bin.gz",
    "hazards": [
     "tor",
     "sigtor",
