@@ -172,4 +172,5 @@ async function main() {
   console.log(`Run ${runName}: posted ${embeds.length} day(s)`);
 }
 
-main().catch((e) => { console.error(`Discord post failed: ${e.message}`); });
+// --strict (the test workflow) fails on an error; the forecast's own job never does.
+main().catch((e) => { console.error(`Discord post failed: ${e.message}`); if (args.includes('--strict')) process.exitCode = 1; });

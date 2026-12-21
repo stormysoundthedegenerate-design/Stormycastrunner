@@ -1,0 +1,29 @@
+# Posts the newest published Stormycast run to Discord again, without running the forecast:
+# a quick check of the bot's secrets (STORMYCAST_BOT_TOKEN, DISCORD_CHANNEL_ID). Run it by hand.
+name: Discord test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+      STORMYCAST_BOT_TOKEN: ${{ secrets.STORMYCAST_BOT_TOKEN }}
+      DISCORD_CHANNEL_ID: ${{ secrets.DISCORD_CHANNEL_ID }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Post the latest run
+        run: |
+          if [ -z "$DISCORD_WEBHOOK" ] && { [ -z "$STORMYCAST_BOT_TOKEN" ] || [ -z "$DISCORD_CHANNEL_ID" ]; }; then
+            echo "The bot's secrets are not set"; exit 1
+          fi
+          node scripts/stormycast-discord.mjs --strict
