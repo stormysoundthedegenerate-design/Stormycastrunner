@@ -135,6 +135,13 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # The day maps (scripts/stormycast-discord-map.py); without them the post goes out as text.
+      - name: Install the map libraries
+        continue-on-error: true
+        run: pip install --quiet numpy matplotlib cartopy
       - name: Post to Discord
         if: ${{ env.DISCORD_WEBHOOK != '' || (env.STORMYCAST_BOT_TOKEN != '' && env.DISCORD_CHANNEL_ID != '') }}
         run: node scripts/stormycast-discord.mjs ${{ needs.prep.outputs.run }}

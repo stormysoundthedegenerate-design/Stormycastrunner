@@ -11,7 +11,7 @@ permissions:
 jobs:
   post:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
       STORMYCAST_BOT_TOKEN: ${{ secrets.STORMYCAST_BOT_TOKEN }}
@@ -21,6 +21,13 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # The day maps (scripts/stormycast-discord-map.py); without them the post goes out as text.
+      - name: Install the map libraries
+        continue-on-error: true
+        run: pip install --quiet numpy matplotlib cartopy
       - name: Post the latest run
         run: |
           if [ -z "$DISCORD_WEBHOOK" ] && { [ -z "$STORMYCAST_BOT_TOKEN" ] || [ -z "$DISCORD_CHANNEL_ID" ]; }; then

@@ -10,7 +10,9 @@
 // from the run itself. RUN (YYYYMMDDHH) defaults to latest.json's run. Without a webhook it
 // prints the messages instead (--dry does the same with one set). Never fails the workflow.
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, existsSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { gunzipSync } from 'node:zlib';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,6 +29,7 @@ const SIG = { sigtor: 'EF2+', sighail: '2 in+', sigwind: '65 kt+' };
 
 const args = process.argv.slice(2);
 const dry = args.includes('--dry');
+const noMaps = args.includes('--no-maps');
 const runArg = args.find((a) => /^\d{10}$/.test(a));
 const hook = (process.env.DISCORD_WEBHOOK || '').trim();
 // As the Stormycast bot instead of a webhook: its token and the channel to post in.
@@ -109,14 +112,37 @@ function areas(bytes, grid, h, sigH) {
 const dayLabel = (date) => new Date(Date.UTC(+date.slice(0, 4), +date.slice(4, 6) - 1, +date.slice(6, 8)))
   .toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
 
-async function post(body) {
+/** The day's map (stormycast-discord-map.py), or null when it cannot be drawn. */
+const work = mkdtempSync(join(tmpdir(), 'stormycast-'));
+function dayMap(gz, name, hazards) {
+  const src = join(work, `${name}.bin.gz`);
+  const png = join(work, `${name}.png`);
+  writeFileSync(src, gz);
+  const py = process.platform === 'win32' ? 'python' : 'python3';
+  const r = spawnSync(py, [join(here, 'stormycast-discord-map.py'), src, png, hazards.join(',')], { encoding: 'utf8', timeout: 240000 });
+  if (r.status !== 0 || !existsSync(png)) {
+    if (r.status !== 2) console.error(`Map for ${name} not drawn: ${(r.stderr || r.error?.message || '').trim().split('\n').pop()}`);
+    return null;
+  }
+  return { name: `${name}.png`, bytes: readFileSync(png) };
+}
+
+async function post(body, files = []) {
   const asBot = botToken && channel;
-  if (dry || (!asBot && !hook)) { console.log(JSON.stringify(body, null, 1)); return; }
+  if (dry || (!asBot && !hook)) { console.log(JSON.stringify(body, null, 1), files.map((f) => `${f.name} ${f.bytes.length} bytes`)); return; }
   const url = asBot ? `https://discord.com/api/v10/channels/${channel}/messages` : `${hook}?wait=true`;
-  const headers = { 'Content-Type': 'application/json', 'User-Agent': 'DiscordBot (https://stormycast.pages.dev, 1)' };
+  const headers = { 'User-Agent': 'DiscordBot (https://stormycast.pages.dev, 1)' };
   if (asBot) { headers.Authorization = `Bot ${botToken}`; delete body.username; }
+  // Pictures go up with the message, each embed showing its own by attachment://name.
+  body.attachments = files.map((f, id) => ({ id, filename: f.name }));
+  const form = () => {
+    const fd = new FormData();
+    fd.append('payload_json', JSON.stringify(body));
+    files.forEach((f, id) => fd.append(`files[${id}]`, new Blob([f.bytes], { type: 'image/png' }), f.name));
+    return fd;
+  };
   for (let i = 0; i < 5; i++) {
-    const r = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
+    const r = await fetch(url, { method: 'POST', headers, body: form() });
     if (r.ok) return;
     if (r.status === 429) { await new Promise((ok) => setTimeout(ok, 1000 * (Number(r.headers.get('retry-after')) || 2))); continue; }
     throw new Error(`Discord ${r.status}: ${(await r.text()).slice(0, 200)}`);
@@ -137,8 +163,10 @@ async function main() {
   if (!days.length) { console.log(`No days from run ${run}`); return; }
   const runName = `${run.slice(11, 13)}Z ${dayLabel(run.slice(0, 10).replace(/-/g, ''))}`;
   const embeds = [];
+  const maps = new Map(); // embed index -> picture
   for (const [k, d] of days.entries()) {
-    const bytes = gunzipSync(await get(d.file));
+    const gz = await get(d.file);
+    const bytes = gunzipSync(gz);
     const idx = (id) => d.hazards.indexOf(id);
     const lines = [];
     for (const hz of HAZARDS) {
@@ -152,11 +180,14 @@ async function main() {
       if (found.length > 15) lines.push(`${hz.icon} …and ${found.length - 15} more ${hz.name.toLowerCase()} areas`);
     }
     if (!lines.length) continue;
+    const map = noMaps ? null : dayMap(gz, `day${k + 1}-${d.date}`, d.hazards);
+    if (map) maps.set(embeds.length, map);
     embeds.push({
       title: `Day ${k + 1} · ${dayLabel(d.date)}`,
       url: SITE,
       description: lines.join('\n').slice(0, 4000),
       color: 0x2aa7e8,
+      ...(map ? { image: { url: `attachment://${map.name}` } } : {}),
     });
   }
   if (!embeds.length) { console.log(`Run ${runName}: nothing at ${LEVEL}% or more`); return; }
@@ -167,7 +198,7 @@ async function main() {
       content: i === 0 ? `**Stormycast ${runName} run** · areas of ${LEVEL}% or more` : '',
       embeds: embeds.slice(i, i + 4),
       allowed_mentions: { parse: [] },
-    });
+    }, [...maps].filter(([e]) => e >= i && e < i + 4).map(([, f]) => f));
   }
   console.log(`Run ${runName}: posted ${embeds.length} day(s)`);
 }
