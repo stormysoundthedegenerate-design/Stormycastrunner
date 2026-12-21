@@ -1,16 +1,15 @@
-// Posts a new Stormycast run's risk areas to a Discord channel: every tornado area of 5% or
-// more, hail of 15% or more and wind of 30% or more, on each day the run updated, named by
-// the nearest sizeable place.
+// Posts Stormycast's 00Z run to a Discord channel: one post for each risk area on days 1-5,
+// with its map. A risk area is connected land with a tornado chance of 2%+, hail 5%+ or wind
+// 5%+ (so nearby spots joined by lower chances count as one), posted when somewhere in it
+// reaches tornado 5%, hail 15% or wind 30%.
 //
 //   STORMYCAST_BOT_TOKEN=… DISCORD_CHANNEL_ID=… node scripts/stormycast-discord.mjs [RUN]
 //
-// posts as the Stormycast bot (it must be in the server, allowed to send messages and embed
-// links there); DISCORD_WEBHOOK=https://discord.com/api/webhooks/… posts through a webhook.
-//
-// Reads what is live on the Pages branch, so it runs after publishing and needs nothing
-// from the run itself. RUN (YYYYMMDDHH) defaults to latest.json's run. Without a webhook it
-// prints the messages instead (--dry does the same with one set). Never fails the workflow.
-
+// posts as the Stormycast bot (in the server, allowed to send messages, embed links and attach
+// files there); DISCORD_WEBHOOK=https://discord.com/api/webhooks/… posts through a webhook.
+// RUN (YYYYMMDDHH) is the run just published: only a 00Z run posts. Without one, the five live
+// days from the newest run's first day (the test workflow). Reads what is live on the Pages
+// branch. --dry prints instead, --out=DIR also saves each post's map and text there.
 import { readFileSync, writeFileSync, mkdtempSync, existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -21,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 const BASE = process.env.STORMYCAST_DATA || 'https://stormycast.nexradar.pages.dev';
 const SITE = 'https://stormycast.pages.dev';
 const SIG_LEVEL = 5; // % (significant severe shown beside an area from this)
+const MAX_AREAS = 8; // a day, strongest first
 const HAZARDS = [
   { id: 'tor', sig: 'sigtor', name: 'Tornado', icon: '🌪️', level: 5 },
   { id: 'hail', sig: 'sighail', name: 'Hail', icon: '🧊', level: 15 },
@@ -31,6 +31,7 @@ const SIG = { sigtor: 'EF2+', sighail: '2 in+', sigwind: '65 kt+' };
 const args = process.argv.slice(2);
 const dry = args.includes('--dry');
 const noMaps = args.includes('--no-maps');
+const outDir = args.find((a) => a.startsWith('--out='))?.slice(6);
 const runArg = args.find((a) => /^\d{10}$/.test(a));
 const hook = (process.env.DISCORD_WEBHOOK || '').trim();
 // As the Stormycast bot instead of a webhook: its token and the channel to post in.
@@ -58,7 +59,7 @@ function bearing(la1, lo1, la2, lo2) {
   return DIRS[Math.round(((Math.atan2(y, x) / toRad + 360) % 360) / 45) % 8];
 }
 
-/** The biggest place within 150 km of a point (else the nearest), as "120 km SW of X, Region, Country". */
+/** The biggest place within 150 km of a point (else the nearest): { text: "120 km SW of X, Region, Country", town, country }. */
 function placeName(lat, lon) {
   let best = null; let bestScore = -1; let near = null; let nearD = Infinity;
   for (const p of places) {
@@ -71,58 +72,76 @@ function placeName(lat, lon) {
     }
   }
   const p = best || near;
-  if (!p) return `${lat.toFixed(1)}, ${lon.toFixed(1)}`;
+  if (!p) return { text: `${lat.toFixed(1)}, ${lon.toFixed(1)}`, country: '' };
   const d = km(p[3], p[4], lat, lon);
   const where = [p[0], p[1] && p[1] !== p[0] ? p[1] : '', p[2]].filter(Boolean).join(', ');
-  return d < 30 ? `near ${where}` : `${Math.round(d / 10) * 10} km ${bearing(p[3], p[4], lat, lon)} of ${where}`;
+  return { text: d < 30 ? `near ${where}` : `${Math.round(d / 10) * 10} km ${bearing(p[3], p[4], lat, lon)} of ${where}`, town: p[0], country: p[2] };
 }
 
-/** Connected areas (8 neighbours, across the date line) of one hazard at LEVEL or more. */
-function areas(bytes, grid, h, sigH, LEVEL) {
+// A risk area is connected land (8 neighbours, across the date line) with a tornado chance of
+// 2%+, hail 5%+ or wind 5%+; posted when somewhere in it reaches a hazard's level.
+const FLOOR = { tor: 2, hail: 5, wind: 5 };
+
+function riskAreas(bytes, grid, hazards) {
   const { nx, ny } = grid;
   const n = nx * ny;
-  const plane = (k) => bytes.subarray(k * n, (k + 1) * n);
-  const v = plane(h);
-  const sig = sigH >= 0 ? plane(sigH) : null;
+  const plane = (id) => { const k = hazards.indexOf(id); return k < 0 ? null : bytes.subarray(k * n, (k + 1) * n); };
+  const P = Object.fromEntries(['tor', 'sigtor', 'hail', 'sighail', 'wind', 'sigwind'].map((id) => [id, plane(id)]));
+  const val = (id, c) => { const v = P[id]?.[c]; return v == null || v === 255 ? 0 : v; };
+  const inside = (c) => val('tor', c) >= FLOOR.tor || val('hail', c) >= FLOOR.hail || val('wind', c) >= FLOOR.wind;
   const seen = new Uint8Array(n);
   const out = [];
   for (let i = 0; i < n; i++) {
-    if (seen[i] || v[i] < LEVEL || v[i] === 255) continue;
+    if (seen[i] || !inside(i)) continue;
     const stack = [i]; seen[i] = 1;
-    let max = 0; let at = i; let sigMax = 0; let cells = 0; let km2 = 0;
+    const a = { max: {}, at: {}, r0: Infinity, r1: -Infinity, cols: new Set() };
+    for (const id of Object.keys(P)) { a.max[id] = 0; a.at[id] = i; }
     while (stack.length) {
       const c = stack.pop();
       const r = (c / nx) | 0; const q = c % nx;
-      const lat = grid.north - r * grid.step;
-      cells++; km2 += 55.6 * 55.6 * Math.cos(lat * toRad);
-      if (v[c] > max) { max = v[c]; at = c; }
-      if (sig && sig[c] !== 255 && sig[c] > sigMax) sigMax = sig[c];
+      if (r < a.r0) a.r0 = r; if (r > a.r1) a.r1 = r; a.cols.add(q);
+      for (const id of Object.keys(P)) { const v = val(id, c); if (v > a.max[id]) { a.max[id] = v; a.at[id] = c; } }
       for (let dr = -1; dr <= 1; dr++) for (let dq = -1; dq <= 1; dq++) {
         const rr = r + dr; if (rr < 0 || rr >= ny) continue;
-        const qq = (q + dq + nx) % nx; const j = rr * nx + qq;
-        if (!seen[j] && v[j] >= LEVEL && v[j] !== 255) { seen[j] = 1; stack.push(j); }
+        const j = rr * nx + (q + dq + nx) % nx;
+        if (!seen[j] && inside(j)) { seen[j] = 1; stack.push(j); }
       }
     }
-    const lat = grid.north - ((at / nx) | 0) * grid.step;
-    const lon = grid.west + (at % nx) * grid.step;
-    out.push({ max, sigMax, cells, km2, lat, lon });
+    // How far past its level the strongest hazard goes; under 1 = not posted. Tornado leads ties.
+    let lead = null; a.score = 0;
+    for (const hz of HAZARDS) { const x = a.max[hz.id] / hz.level; if (x > a.score + 1e-9) { a.score = x; lead = hz.id; } }
+    if (a.score < 1) continue;
+    if (a.max.tor >= 5) lead = 'tor';
+    const at = a.at[lead];
+    a.lat = grid.north - ((at / nx) | 0) * grid.step;
+    a.lon = grid.west + (at % nx) * grid.step;
+    // Its box: rows, and columns from the widest empty gap (so an area across the date line is whole).
+    const cols = [...a.cols].sort((x, y) => x - y);
+    let gap = nx - cols.at(-1) + cols[0]; let c0 = cols[0]; let c1 = cols.at(-1);
+    for (let k = 1; k < cols.length; k++) if (cols[k] - cols[k - 1] > gap) { gap = cols[k] - cols[k - 1]; c0 = cols[k]; c1 = cols[k - 1] + nx; }
+    a.box = [grid.west + c0 * grid.step, grid.west + c1 * grid.step, grid.north - a.r1 * grid.step, grid.north - a.r0 * grid.step];
+    delete a.cols;
+    out.push(a);
   }
-  return out.sort((a, b) => b.max - a.max || b.cells - a.cells);
+  return out.sort((x, y) => (y.max.tor >= 5) - (x.max.tor >= 5) || y.score - x.score);
 }
 
 const dayLabel = (date) => new Date(Date.UTC(+date.slice(0, 4), +date.slice(4, 6) - 1, +date.slice(6, 8)))
   .toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+const runLabel = (iso) => `${iso.slice(11, 13)}Z ${dayLabel(iso.slice(0, 10).replace(/-/g, ''))}`;
 
-/** The day's map (stormycast-discord-map.py), or null when it cannot be drawn. */
 const work = mkdtempSync(join(tmpdir(), 'stormycast-'));
-function dayMap(gz, name, hazards) {
+/** An area's map (stormycast-discord-map.py), or null when it cannot be drawn. */
+function areaMap(gz, name, spec) {
   const src = join(work, `${name}.bin.gz`);
   const png = join(work, `${name}.png`);
+  const js = join(work, `${name}.json`);
   writeFileSync(src, gz);
+  writeFileSync(js, JSON.stringify(spec));
   const py = process.platform === 'win32' ? 'python' : 'python3';
-  const r = spawnSync(py, [join(here, 'stormycast-discord-map.py'), src, png, hazards.join(',')], { encoding: 'utf8', timeout: 240000 });
+  const r = spawnSync(py, [join(here, 'stormycast-discord-map.py'), src, png, js], { encoding: 'utf8', timeout: 240000 });
   if (r.status !== 0 || !existsSync(png)) {
-    if (r.status !== 2) console.error(`Map for ${name} not drawn: ${(r.stderr || r.error?.message || '').trim().split('\n').pop()}`);
+    console.error(`Map for ${name} not drawn: ${(r.stderr || r.error?.message || '').trim().split('\n').pop()}`);
     return null;
   }
   return { name: `${name}.png`, bytes: readFileSync(png) };
@@ -130,11 +149,11 @@ function dayMap(gz, name, hazards) {
 
 async function post(body, files = []) {
   const asBot = botToken && channel;
-  if (dry || (!asBot && !hook)) { console.log(JSON.stringify(body, null, 1), files.map((f) => `${f.name} ${f.bytes.length} bytes`)); return; }
+  if (dry || (!asBot && !hook)) { console.log(JSON.stringify(body.embeds[0].title), files.map((f) => `${f.name} ${f.bytes.length} bytes`)); return; }
   const url = asBot ? `https://discord.com/api/v10/channels/${channel}/messages` : `${hook}?wait=true`;
   const headers = { 'User-Agent': 'DiscordBot (https://stormycast.pages.dev, 1)' };
   if (asBot) { headers.Authorization = `Bot ${botToken}`; delete body.username; }
-  // Pictures go up with the message, each embed showing its own by attachment://name.
+  // The picture goes up with the message, the embed showing it by attachment://name.
   body.attachments = files.map((f, id) => ({ id, filename: f.name }));
   const form = () => {
     const fd = new FormData();
@@ -151,57 +170,67 @@ async function post(body, files = []) {
 }
 
 async function main() {
+  if (runArg && runArg.slice(8) !== '00') { console.log(`Run ${runArg}: only the 00Z run posts`); return; }
   let latest = await get('latest.json', 'json');
-  const run = runArg
-    ? new Date(Date.UTC(+runArg.slice(0, 4), +runArg.slice(4, 6) - 1, +runArg.slice(6, 8), +runArg.slice(8, 10))).toISOString()
-    : latest.run;
-  // Just published: Pages can take a minute or two to serve it.
-  for (let i = 0; runArg && i < 10 && !latest.days.some((d) => d.run === run); i++) {
-    await new Promise((ok) => setTimeout(ok, 30000));
-    latest = await get(`latest.json?t=${Date.now()}`, 'json');
+  let days;
+  if (runArg) {
+    const run = new Date(Date.UTC(+runArg.slice(0, 4), +runArg.slice(4, 6) - 1, +runArg.slice(6, 8))).toISOString();
+    // Just published: Pages can take a minute or two to serve it.
+    for (let i = 0; i < 10 && !latest.days.some((d) => d.run === run); i++) {
+      await new Promise((ok) => setTimeout(ok, 30000));
+      latest = await get(`latest.json?t=${Date.now()}`, 'json');
+    }
+    days = latest.days.filter((d) => d.run === run);
+  } else {
+    // A test: what is live now for the five days from the newest run's first day.
+    const from = latest.days.filter((d) => d.run === latest.run).map((d) => d.date).sort()[0];
+    days = latest.days.filter((d) => d.date >= from).slice(0, 5);
   }
-  const days = latest.days.filter((d) => d.run === run);
-  if (!days.length) { console.log(`No days from run ${run}`); return; }
-  const runName = `${run.slice(11, 13)}Z ${dayLabel(run.slice(0, 10).replace(/-/g, ''))}`;
-  const embeds = [];
-  const maps = new Map(); // embed index -> picture
+  if (!days.length) { console.log('No days to post'); return; }
+  let posted = 0;
   for (const [k, d] of days.entries()) {
     const gz = await get(d.file);
     const bytes = gunzipSync(gz);
-    const idx = (id) => d.hazards.indexOf(id);
-    const lines = [];
-    for (const hz of HAZARDS) {
-      const h = idx(hz.id);
-      if (h < 0) continue;
-      const found = areas(bytes, latest.grid, h, idx(hz.sig), hz.level);
-      for (const a of found.slice(0, 15)) {
-        const sig = a.sigMax >= SIG_LEVEL ? ` · ${SIG[hz.sig]} ${a.sigMax}%` : '';
-        lines.push(`${hz.icon} **${hz.name} ${a.max}%**${sig} · ${placeName(a.lat, a.lon)}`);
-      }
-      if (found.length > 15) lines.push(`${hz.icon} …and ${found.length - 15} more ${hz.name.toLowerCase()} areas`);
+    const found = riskAreas(bytes, latest.grid, d.hazards);
+    for (const [j, a] of found.slice(0, MAX_AREAS).entries()) {
+      const where = placeName(a.lat, a.lon);
+      const part = (hz) => {
+        const v = a.max[hz.id];
+        if (v < FLOOR[hz.id]) return '';
+        const sig = a.max[hz.sig] >= SIG_LEVEL ? ` (${SIG[hz.sig]} ${a.max[hz.sig]}%)` : '';
+        const txt = `${hz.icon} ${hz.name} ${v}%${sig}`;
+        return v >= hz.level ? `**${txt}**` : txt;
+      };
+      const panels = HAZARDS.filter((hz) => hz.id === 'tor' || a.max[hz.id] >= hz.level).map((hz) => hz.id);
+      const title = `Day ${k + 1} · ${dayLabel(d.date)} · ${where.country || where.text}`;
+      const what = panels.length === 1 ? 'Tornado' : panels.map((id) => HAZARDS.find((hz) => hz.id === id).name).join(', ');
+      const [w, e, s, n] = a.box;
+      const pad = 6;
+      const near = places.filter((p) => p[3] > s - pad && p[3] < n + pad && ((p[4] - w + 540) % 360) - 180 > -pad && ((p[4] - w + 540) % 360) - 180 < e - w + pad)
+        .sort((x, y) => y[5] - x[5]).slice(0, 400).map((p) => [p[0], p[3], p[4] + Math.round((w - p[4]) / 360) * 360 * (Math.abs(p[4] - w) > 180 ? 1 : 0), p[5]]);
+      const map = noMaps ? null : areaMap(gz, `day${k + 1}-${d.date}-area${j + 1}`, {
+        hazards: d.hazards, box: a.box, panels, places: near,
+        title: `Stormycast · ${what} · Day ${k + 1} · ${dayLabel(d.date)}`,
+        foot: `${runLabel(d.run)} run · Chance within 25 mi · Experimental, not an official forecast · stormycast.pages.dev`,
+      });
+      const body = {
+        username: 'Stormycast',
+        embeds: [{
+          title,
+          url: SITE,
+          description: `${where.text}\n${HAZARDS.map(part).filter(Boolean).join(' · ')}`,
+          color: a.max.tor >= 5 ? 0x16a316 : a.max.hail >= 15 || a.max.wind >= 30 ? 0xe6b800 : 0x2aa7e8,
+          footer: { text: `Stormycast ${runLabel(d.run)} run · area ${j + 1} of ${Math.min(found.length, MAX_AREAS)} that day` },
+          ...(map ? { image: { url: `attachment://${map.name}` } } : {}),
+        }],
+        allowed_mentions: { parse: [] },
+      };
+      if (outDir && map) { writeFileSync(join(outDir, map.name), map.bytes); writeFileSync(join(outDir, map.name.replace('.png', '.json')), JSON.stringify(body.embeds[0])); }
+      await post(body, map ? [map] : []);
+      posted++;
     }
-    if (!lines.length) continue;
-    const map = noMaps ? null : dayMap(gz, `day${k + 1}-${d.date}`, d.hazards);
-    if (map) maps.set(embeds.length, map);
-    embeds.push({
-      title: `Day ${k + 1} · ${dayLabel(d.date)}`,
-      url: SITE,
-      description: lines.join('\n').slice(0, 4000),
-      color: 0x2aa7e8,
-      ...(map ? { image: { url: `attachment://${map.name}` } } : {}),
-    });
   }
-  if (!embeds.length) { console.log(`Run ${runName}: nothing at the posting levels`); return; }
-  // Discord allows 10 embeds and 6,000 characters a message.
-  for (let i = 0; i < embeds.length; i += 4) {
-    await post({
-      username: 'Stormycast',
-      content: i === 0 ? `**Stormycast ${runName} run** · tornado 5%+, hail 15%+, wind 30%+` : '',
-      embeds: embeds.slice(i, i + 4),
-      allowed_mentions: { parse: [] },
-    }, [...maps].filter(([e]) => e >= i && e < i + 4).map(([, f]) => f));
-  }
-  console.log(`Run ${runName}: posted ${embeds.length} day(s)`);
+  console.log(`Posted ${posted} area(s) over ${days.length} day(s)`);
 }
 
 // --strict (the test workflow) fails on an error; the forecast's own job never does.
