@@ -1,5 +1,5 @@
-# Draws one Stormycast day for the Discord post: a row for each region with an area of 5% or
-# more (at most four, busiest first), tornado, hail and wind side by side, each region zoomed
+# Draws one Stormycast day for the Discord post: a row for each region with an area at the
+# posting levels (tornado 5%, hail 15%, wind 30%) (at most four, busiest first), tornado, hail and wind side by side, each region zoomed
 # on its own areas; significant severe 5%+ hatched.
 #   python3 scripts/stormycast-discord-map.py DAY.bin.gz OUT.png tor,sigtor,hail,...
 # Exits 2 when there is nothing to draw. Needs numpy, matplotlib and cartopy.
@@ -19,11 +19,12 @@ REG = [('North America', -130, -60, 15, 56), ('South America', -85, -32, -57, 14
        ('Middle East and North Africa', -18, 63, 12, 42), ('Southern Africa', 8, 52, -36, 0), ('Central Africa', -18, 52, -6, 14),
        ('South Asia', 60, 100, 0, 38), ('East Asia', 95, 150, 18, 52), ('Southeast Asia', 90, 155, -11, 18),
        ('Australia', 110, 156, -45, -9), ('New Zealand', 164, 180, -48, -33)]
-active = (np.nan_to_num(g['tor']) >= 5) | (np.nan_to_num(g['hail']) >= 5) | (np.nan_to_num(g['wind']) >= 5)
+# The posting levels: tornado 5%, hail 15%, wind 30%.
+active = (np.nan_to_num(g['tor']) >= 5) | (np.nan_to_num(g['hail']) >= 15) | (np.nan_to_num(g['wind']) >= 30)
 rows = []
 for name, w, e, s, n in REG:
     m = active & (LON >= w) & (LON <= e) & (LAT >= s) & (LAT <= n)
-    if m.sum() < 3: continue
+    if m.sum() < 1: continue
     lo, la = LON[m], LAT[m]
     x0, x1, y0, y1 = lo.min() - 7, lo.max() + 7, la.min() - 5, la.max() + 5
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2; wd = max(x1 - x0, 24); ht = max(y1 - y0, wd / 1.45); wd = max(wd, ht * 1.45)

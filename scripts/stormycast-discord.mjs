@@ -1,5 +1,6 @@
-// Posts a new Stormycast run's risk areas to a Discord channel: every tornado, hail or wind
-// area of 5% or more, on each day the run updated, named by the nearest sizeable place.
+// Posts a new Stormycast run's risk areas to a Discord channel: every tornado area of 5% or
+// more, hail of 15% or more and wind of 30% or more, on each day the run updated, named by
+// the nearest sizeable place.
 //
 //   STORMYCAST_BOT_TOKEN=… DISCORD_CHANNEL_ID=… node scripts/stormycast-discord.mjs [RUN]
 //
@@ -19,11 +20,11 @@ import { fileURLToPath } from 'node:url';
 
 const BASE = process.env.STORMYCAST_DATA || 'https://stormycast.nexradar.pages.dev';
 const SITE = 'https://stormycast.pages.dev';
-const LEVEL = 5; // %
+const SIG_LEVEL = 5; // % (significant severe shown beside an area from this)
 const HAZARDS = [
-  { id: 'tor', sig: 'sigtor', name: 'Tornado', icon: '🌪️' },
-  { id: 'hail', sig: 'sighail', name: 'Hail', icon: '🧊' },
-  { id: 'wind', sig: 'sigwind', name: 'Wind', icon: '💨' },
+  { id: 'tor', sig: 'sigtor', name: 'Tornado', icon: '🌪️', level: 5 },
+  { id: 'hail', sig: 'sighail', name: 'Hail', icon: '🧊', level: 15 },
+  { id: 'wind', sig: 'sigwind', name: 'Wind', icon: '💨', level: 30 },
 ];
 const SIG = { sigtor: 'EF2+', sighail: '2 in+', sigwind: '65 kt+' };
 
@@ -77,7 +78,7 @@ function placeName(lat, lon) {
 }
 
 /** Connected areas (8 neighbours, across the date line) of one hazard at LEVEL or more. */
-function areas(bytes, grid, h, sigH) {
+function areas(bytes, grid, h, sigH, LEVEL) {
   const { nx, ny } = grid;
   const n = nx * ny;
   const plane = (k) => bytes.subarray(k * n, (k + 1) * n);
@@ -172,9 +173,9 @@ async function main() {
     for (const hz of HAZARDS) {
       const h = idx(hz.id);
       if (h < 0) continue;
-      const found = areas(bytes, latest.grid, h, idx(hz.sig));
+      const found = areas(bytes, latest.grid, h, idx(hz.sig), hz.level);
       for (const a of found.slice(0, 15)) {
-        const sig = a.sigMax >= LEVEL ? ` · ${SIG[hz.sig]} ${a.sigMax}%` : '';
+        const sig = a.sigMax >= SIG_LEVEL ? ` · ${SIG[hz.sig]} ${a.sigMax}%` : '';
         lines.push(`${hz.icon} **${hz.name} ${a.max}%**${sig} · ${placeName(a.lat, a.lon)}`);
       }
       if (found.length > 15) lines.push(`${hz.icon} …and ${found.length - 15} more ${hz.name.toLowerCase()} areas`);
@@ -190,12 +191,12 @@ async function main() {
       ...(map ? { image: { url: `attachment://${map.name}` } } : {}),
     });
   }
-  if (!embeds.length) { console.log(`Run ${runName}: nothing at ${LEVEL}% or more`); return; }
+  if (!embeds.length) { console.log(`Run ${runName}: nothing at the posting levels`); return; }
   // Discord allows 10 embeds and 6,000 characters a message.
   for (let i = 0; i < embeds.length; i += 4) {
     await post({
       username: 'Stormycast',
-      content: i === 0 ? `**Stormycast ${runName} run** · areas of ${LEVEL}% or more` : '',
+      content: i === 0 ? `**Stormycast ${runName} run** · tornado 5%+, hail 15%+, wind 30%+` : '',
       embeds: embeds.slice(i, i + 4),
       allowed_mentions: { parse: [] },
     }, [...maps].filter(([e]) => e >= i && e < i + 4).map(([, f]) => f));
