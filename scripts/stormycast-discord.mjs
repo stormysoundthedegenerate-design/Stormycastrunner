@@ -1,7 +1,10 @@
 // Posts a new Stormycast run's risk areas to a Discord channel: every tornado, hail or wind
 // area of 5% or more, on each day the run updated, named by the nearest sizeable place.
 //
-//   DISCORD_WEBHOOK=https://discord.com/api/webhooks/… node scripts/stormycast-discord.mjs [RUN]
+//   STORMYCAST_BOT_TOKEN=… DISCORD_CHANNEL_ID=… node scripts/stormycast-discord.mjs [RUN]
+//
+// posts as the Stormycast bot (it must be in the server, allowed to send messages and embed
+// links there); DISCORD_WEBHOOK=https://discord.com/api/webhooks/… posts through a webhook.
 //
 // Reads what is live on the Pages branch, so it runs after publishing and needs nothing
 // from the run itself. RUN (YYYYMMDDHH) defaults to latest.json's run. Without a webhook it
@@ -26,6 +29,9 @@ const args = process.argv.slice(2);
 const dry = args.includes('--dry');
 const runArg = args.find((a) => /^\d{10}$/.test(a));
 const hook = (process.env.DISCORD_WEBHOOK || '').trim();
+// As the Stormycast bot instead of a webhook: its token and the channel to post in.
+const botToken = (process.env.STORMYCAST_BOT_TOKEN || '').replace(/\s/g, '');
+const channel = (process.env.DISCORD_CHANNEL_ID || '').replace(/\D/g, '');
 
 const here = dirname(fileURLToPath(import.meta.url));
 const { places } = JSON.parse(readFileSync(join(here, 'stormycast-places.json'), 'utf8'));
@@ -104,9 +110,13 @@ const dayLabel = (date) => new Date(Date.UTC(+date.slice(0, 4), +date.slice(4, 6
   .toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
 
 async function post(body) {
-  if (dry || !hook) { console.log(JSON.stringify(body, null, 1)); return; }
+  const asBot = botToken && channel;
+  if (dry || (!asBot && !hook)) { console.log(JSON.stringify(body, null, 1)); return; }
+  const url = asBot ? `https://discord.com/api/v10/channels/${channel}/messages` : `${hook}?wait=true`;
+  const headers = { 'Content-Type': 'application/json', 'User-Agent': 'DiscordBot (https://stormycast.pages.dev, 1)' };
+  if (asBot) { headers.Authorization = `Bot ${botToken}`; delete body.username; }
   for (let i = 0; i < 5; i++) {
-    const r = await fetch(`${hook}?wait=true`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const r = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
     if (r.ok) return;
     if (r.status === 429) { await new Promise((ok) => setTimeout(ok, 1000 * (Number(r.headers.get('retry-after')) || 2))); continue; }
     throw new Error(`Discord ${r.status}: ${(await r.text()).slice(0, 200)}`);

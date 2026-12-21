@@ -117,8 +117,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # The run's risk areas of 5% or more posted to a Discord channel, through the webhook in
-  # the DISCORD_WEBHOOK secret (skipped while that secret is empty). Never holds up the forecast.
+  # The run's risk areas of 5% or more posted to a Discord channel by the Stormycast bot
+  # (secrets STORMYCAST_BOT_TOKEN and DISCORD_CHANNEL_ID), or through a webhook in
+  # DISCORD_WEBHOOK. Skipped while neither is set. Never holds up the forecast.
   discord:
     needs: [prep, run]
     if: ${{ always() && needs.run.result == 'success' }}
@@ -127,13 +128,15 @@ jobs:
     continue-on-error: true
     env:
       DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+      STORMYCAST_BOT_TOKEN: ${{ secrets.STORMYCAST_BOT_TOKEN }}
+      DISCORD_CHANNEL_ID: ${{ secrets.DISCORD_CHANNEL_ID }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: 24
       - name: Post to Discord
-        if: ${{ env.DISCORD_WEBHOOK != '' }}
+        if: ${{ env.DISCORD_WEBHOOK != '' || (env.STORMYCAST_BOT_TOKEN != '' && env.DISCORD_CHANNEL_ID != '') }}
         run: node scripts/stormycast-discord.mjs ${{ needs.prep.outputs.run }}
 
   # Every run kept for the record on the archive branch (scripts/stormycast-archive.mjs):
