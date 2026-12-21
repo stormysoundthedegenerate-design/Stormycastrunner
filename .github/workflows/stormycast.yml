@@ -117,6 +117,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
+  # The run's risk areas of 5% or more posted to a Discord channel, through the webhook in
+  # the DISCORD_WEBHOOK secret (skipped while that secret is empty). Never holds up the forecast.
+  discord:
+    needs: [prep, run]
+    if: ${{ always() && needs.run.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    env:
+      DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Post to Discord
+        if: ${{ env.DISCORD_WEBHOOK != '' }}
+        run: node scripts/stormycast-discord.mjs ${{ needs.prep.outputs.run }}
+
   # Every run kept for the record on the archive branch (scripts/stormycast-archive.mjs):
   # its day files as published, with a run.json. Whatever is live and not yet there is
   # added, so a run whose archiving failed is caught by the next. Never holds up the forecast.
